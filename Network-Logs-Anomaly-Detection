@@ -1,0 +1,144 @@
+import sqlite3
+import pandas as pd
+from datetime import datetime, timedelta
+
+def create_connection(db_file):
+    """Створює підключення до бази даних SQLite."""
+    try:
+        conn = sqlite3.connect(db_file)
+        return conn
+    except sqlite3.Error as e:
+        print(f"Помилка підключення до бази даних: {e}")
+        exit(1)
+
+def create_tables(conn):
+    """Створює таблиці users, devices та network_logs."""
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS users (
+        user_id INT PRIMARY KEY,
+        username VARCHAR(50),
+        email VARCHAR(100)
+    );
+    ''')
+
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS devices (
+        device_id INT PRIMARY KEY,
+        ip_address VARCHAR(15),
+        device_type VARCHAR(50)
+    );
+    ''')
+
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS network_logs (
+        log_id INT PRIMARY KEY,
+        user_id INT,
+        device_id INT,
+        timestamp DATETIME,
+        action VARCHAR(50),
+        status VARCHAR(10),
+        FOREIGN KEY (user_id) REFERENCES users(user_id),
+        FOREIGN KEY (device_id) REFERENCES devices(device_id)
+    );
+    ''')
+
+    conn.commit()
+
+def insert_sample_data(conn):
+    """Вставляє тестові дані у таблиці."""
+    cursor = conn.cursor()
+
+    # Дані користувачів
+    cursor.execute('''
+    INSERT OR IGNORE INTO users (user_id, username, email) VALUES
+    (1, 'sviatoslav', 'sviat@example.com'),
+    (2, 'admin', 'admin@example.com'),
+    (3, 'guest', 'guest@example.com'),
+    (4, 'testuser', 'test@example.com');
+    ''')
+
+    # Дані пристроїв
+    cursor.execute('''
+    INSERT OR IGNORE INTO devices (device_id, ip_address, device_type) VALUES
+    (1, '192.168.1.10', 'WORKSTATION'),
+    (2, '192.168.1.11', 'SERVER'),
+    (3, '192.168.1.12', 'WORKSTATION'),
+    (4, '192.168.1.13', 'MOBILE');
+    ''')
+
+    # Генерація додаткових даних для логів
+    logs = [
+        (1, 1, 1, '2025-10-04 14:00:00', 'LOGIN_ATTEMPT', 'FAILED'),
+        (2, 1, 1, '2025-10-04 14:01:00', 'LOGIN_ATTEMPT', 'FAILED'),
+        (3, 2, 2, '2025-10-04 14:02:00', 'DATA_ACCESS', 'SUCCESS'),
+        (4, 1, 1, '2025-10-04 14:03:00', 'LOGIN_ATTEMPT', 'FAILED'),
+        (5, 1, 1, '2025-10-04 14:04:00', 'LOGIN_ATTEMPT', 'FAILED'),
+        (6, 3, 3, '2025-10-04 14:05:00', 'LOGIN_ATTEMPT', 'SUCCESS'),
+        (7, 4, 4, '2025-10-04 14:06:00', 'FILE_TRANSFER', 'SUCCESS'),
+        (8, 1, 1, '2025-10-04 14:07:00', 'LOGIN_ATTEMPT', 'FAILED'),
+        (9, 2, 2, '2025-10-04 14:08:00', 'DATA_ACCESS', 'FAILED'),
+        (10, 3, 3, '2025-10-04 14:09:00', 'LOGOUT', 'SUCCESS')
+    ]
+    cursor.executemany('''
+    INSERT OR IGNORE INTO network_logs (log_id, user_id, device_id, timestamp, action, status)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ''', logs)
+
+    conn.commit()
+    print("База даних створено та дані вставлено успішно.")
+
+def execute_query(conn, query, title):
+    """Виконує SQL-запит і виводить результати у вигляді таблиці pandas."""
+    print(f"\n{title}")
+    df = pd.read_sql_query(query, conn)
+    print(df)
+    return df
+
+def main():
+    """Основна функція для виконання аналізу логів."""
+    conn = create_connection('security_logs.db')
+    create_tables(conn)
+    insert_sample_data(conn)
+
+    # Запит 1: Виявлення IP з більш ніж 2 невдалими спробами входу
+    query1 = '''
+    SELECT d.ip_address, d.device_type, COUNT(*) as failed_attempts
+    FROM network_logs nl
+    JOIN devices d ON nl.device_id = d.device_id
+    WHERE nl.action = 'LOGIN_ATTEMPT' AND nl.status = 'FAILED'
+    GROUP BY d.ip_address, d.device_type
+    HAVING COUNT(*) > 2;
+    '''
+    execute_query(conn, query1, "Запит 1: IP з більш ніж 2 невдалими спробами входу")
+
+    # Запит 2: Аномалії за часом (більше 3 спроб за 5 хвилин)
+    query2 = '''
+    SELECT nl.user_id, u.username, COUNT(*) as attempts, MIN(timestamp) as start_time, MAX(timestamp) as end_time
+    FROM network_logs nl
+    JOIN users u ON nl.user_id = u.user_id
+    WHERE nl.action = 'LOGIN_ATTEMPT' AND nl.status = 'FAILED'
+    GROUP BY nl.user_id, u.username
+    HAVING COUNT(*) > 3 AND (strftime('%s', MAX(timestamp)) - strftime('%s', MIN(timestamp))) / 60.0 <= 5;
+    '''
+    execute_query(conn, query2, "Запит 2: Аномалії за часом")
+
+    # Запит 3: Користувачі з підозрілою активністю
+    query3 = '''
+    SELECT u.username, d.ip_address, COUNT(*) as total_attempts
+    FROM network_logs nl
+    JOIN users u ON nl.user_id = u.user_id
+    JOIN devices d ON nl.device_id = d.device_id
+    WHERE nl.action IN ('LOGIN_ATTEMPT', 'DATA_ACCESS')
+    GROUP BY u.username, d.ip_address
+    HAVING COUNT(CASE WHEN nl.status = 'FAILED' THEN 1 END) > 2
+    AND COUNT(CASE WHEN nl.status = 'SUCCESS' THEN 1 END) > 0;
+    '''
+    execute_query(conn, query3, "Запит 3: Підозріла активність")
+
+    conn.close()
+    print("З'єднання закрито.")
+
+if __name__ == "__main__":
+    main()
